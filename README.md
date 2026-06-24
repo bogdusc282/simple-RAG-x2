@@ -1,0 +1,390 @@
+# simple RAG x2
+
+A small, self-contained **RAG** (Retrieval-Augmented Generation) project written in Python. It lets you ask questions about a plain-text document and get answers grounded in that document — using **local AI models** via [Ollama](https://ollama.com), with no cloud API keys required.
+
+**simple RAG x2** is an upgraded fork of the original *simple RAG start* project. It adds a second sample document (`input10.txt`), improved retrieval for structured technical text, and a stronger local LLM. See [What's new in this version](#whats-new-in-this-version) for the full list of additions.
+
+For terminology, see [Key concepts](#key-concepts). For where embeddings run, see [About `nomic-embed-text`](#about-nomic-embed-text).
+
+---
+
+## What's new in this version
+
+This section lists everything added or changed in **simple RAG x2** compared to the original simple RAG.
+
+### Documents and UI
+
+| Addition | Details |
+|----------|---------|
+| **`input10.txt`** | Second knowledge base: ~80 KB sample with **10 numbered sections** and sub-sections. Good for testing retrieval across a larger, multi-topic document. |
+| **Document selector** | Streamlit dropdown to switch between `input.txt` and `input10.txt`; each selection re-indexes that file. |
+| **Document description** | UI shows a short summary of the selected sample file. |
+| **`input10.txt` as default** | The app opens with the larger sample document selected first. |
+
+### Retrieval (the main fix for `input10.txt`)
+
+The original RAG split text into fixed 500-character blocks after collapsing all whitespace. That destroyed section structure and made cross-topic search unreliable. **x2 replaces that with:**
+
+| Addition | Details |
+|----------|---------|
+| **Section-aware chunking** | Parses numbered headings (`6.3.2 Pre-conditions`, `6.7.6 Requirements`, …) and groups content under each section. |
+| **Section headers in chunks** | Every chunk is prefixed with `[Section 6.3.2 — Pre-conditions]` so embeddings and the LLM know which part of the document it belongs to. |
+| **Hybrid retrieval** | Combines **semantic search** (cosine similarity on embeddings) with **keyword matching** (section numbers, reference IDs, and query terms). |
+| **Reciprocal rank fusion (RRF)** | Merges semantic and keyword rankings instead of relying on embeddings alone. |
+| **Section boosting** | When your question mentions a section number (e.g. `6.7`), chunks from `6.7.x` get a relevance boost. |
+| **Larger chunks** | 1200 characters per chunk (was 500), 150-character overlap (was 100). |
+| **Higher default `top_k`** | 6 context chunks sent to the LLM (was 3); UI slider range 1–10 (was 1–5). |
+| **Retrieval transparency** | UI shows **section ID**, **fused score**, **semantic score**, and **keyword score** for each retrieved chunk. |
+
+### Performance and caching
+
+| Addition | Details |
+|----------|---------|
+| **Batched embeddings** | Embeds up to 16 chunks per Ollama call (was one at a time). |
+| **Disk cache** (`.rag_cache/`) | Saves embeddings after first index; subsequent app starts load from cache in seconds. |
+| **`.gitignore`** | Excludes `.rag_cache/`, `.venv/`, caches, and local secrets from git. |
+
+### Models and prompts
+
+| Addition | Details |
+|----------|---------|
+| **`gpt-oss:latest`** | Replaces `llama3.2` as the answer LLM. |
+| **Context-grounded system prompt** | Instructs the model to cite section labels from the retrieved context. |
+| **`search()` API** | New method on `SimpleRAG` to run retrieval only (without calling the LLM), useful for debugging. |
+
+### What stayed the same
+
+- Still a single `rag.py` + `app.py` layout — no vector database, no cloud APIs.
+- Embeddings still use local **`nomic-embed-text`** via Ollama.
+- `input.txt` (shorter sample) still works; section-aware chunking applies when numbered headings are present.
+
+---
+
+## What does this project do?
+
+Given a text document, you can ask questions such as:
+
+- *"What are the pre-conditions?"* (with `input.txt`)
+- *"What are the pre-conditions for section 6.3?"* (with `input10.txt`)
+
+A plain chatbot only knows what it was trained on. It has **not** read your document. **RAG fixes this** by:
+
+1. **Reading** your document
+2. **Finding** the most relevant passages for your question
+3. **Sending** those passages to a language model along with your question
+4. **Generating** an answer based on your document — not on guesswork
+
+The app ships with two sample `.txt` files: a **short excerpt** (`input.txt`) and a **longer multi-section document** (`input10.txt`). Pick either one from the **Source document** dropdown, or replace them with your own text.
+
+```
+┌──────────────────┐     ┌──────────────┐     ┌─────────────┐     ┌──────────────┐
+│  input.txt or    │ ──▶ │ Split into   │ ──▶ │  Embeddings │ ──▶ │ Vector store │
+│  input10.txt     │     │   sections   │     │  (local)    │     │ RAM + cache  │
+└──────────────────┘     └──────────────┘     └─────────────┘     └──────────────┘
+                                                                      │
+Your question ──▶ embed question ──▶ hybrid search ◀──────────────────┘
+                                              │
+                                              ▼
+                                    ┌──────────────────┐
+                                    │ gpt-oss:latest   │
+                                    │ generates answer │
+                                    └──────────────────┘
+```
+
+---
+
+## Key concepts
+
+| Term | Description |
+|------|-------------|
+| **LLM** | Large language model — reads context and writes answers. Here: `gpt-oss:latest`. |
+| **RAG** | Retrieval-Augmented Generation. Retrieves relevant text first, then generates an answer from that text. |
+| **Embedding** | A vector representing the meaning of a piece of text. Similar meanings → similar vectors. |
+| **Chunk** | A searchable piece of a document. Long documents are split into chunks before embedding. |
+| **Ollama** | Runs AI models locally. Both the embedding model and the LLM are invoked through Ollama on your machine. |
+| **nomic-embed-text** | Embedding model used for semantic search. See [below](#about-nomic-embed-text). |
+| **Hybrid retrieval** | Combines semantic embeddings with keyword matching for section numbers and terms. |
+| **top-k** | How many chunks are sent to the LLM. Default: 6. |
+
+---
+
+## About `nomic-embed-text`
+
+**Where it comes from**
+
+`nomic-embed-text` is an open embedding model published by [Nomic AI](https://www.nomic.ai/). It is distributed through the [Ollama model library](https://ollama.com/library/nomic-embed-text). You install it once on your machine with:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+**Where it runs**
+
+All embedding work happens **locally** through the Ollama daemon on your computer (default API: `http://127.0.0.1:11434`). The Python app does not embed text itself — it sends chunk text and your question to Ollama via `ollama.embed()`, and Ollama loads and runs `nomic-embed-text` on your CPU or GPU.
+
+**What it is used for**
+
+| Step | When | What gets embedded |
+|------|------|--------------------|
+| **Indexing** | App startup (first time per document) | Every document chunk |
+| **Querying** | Each question you ask | Your question |
+
+The LLM (`gpt-oss:latest`) is a separate model used only to **write the final answer**. `nomic-embed-text` never generates prose — it only produces vectors for similarity search.
+
+---
+
+## What you need before starting
+
+### 1. Python 3.10 or newer
+
+```bash
+python3 --version
+```
+
+### 2. Ollama
+
+Install from [https://ollama.com](https://ollama.com), then verify Ollama is running:
+
+```bash
+ollama --version
+ollama list
+```
+
+### 3. Two local models
+
+| Model | Role |
+|-------|------|
+| `gpt-oss:latest` | Writes answers |
+| `nomic-embed-text` | Creates search vectors (embeddings) |
+
+```bash
+ollama pull gpt-oss:latest
+ollama pull nomic-embed-text
+```
+
+---
+
+## Installation
+
+```bash
+cd "/path/to/simple RAG x2"
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Dependencies: **streamlit** (UI), **ollama** (Python client for the local Ollama API), **numpy** (similarity math).
+
+---
+
+## Running the app
+
+```bash
+source .venv/bin/activate
+streamlit run app.py
+```
+
+Open `http://localhost:8501` if the browser does not launch automatically.
+
+### Using the UI
+
+1. Choose **Source document** (`input.txt` or `input10.txt`)
+2. Wait for *"Indexed N sections from …"*
+3. Type a question and click **Ask**
+4. Review the **Answer** and **Retrieved context** (with per-chunk scores)
+
+---
+
+## Sample documents
+
+| File | Size | Best for |
+|------|------|----------|
+| **`input.txt`** | ~5 KB | Quick demos — one focused topic with numbered sub-sections |
+| **`input10.txt`** | ~80 KB | Multi-section documents — 10 top-level sections with headings and sub-sections |
+
+Both files are plain `.txt` included as examples. Replace their contents or add new files via `AVAILABLE_DOCUMENTS` in `app.py`:
+
+```python
+AVAILABLE_DOCUMENTS = {
+    "input10.txt": PROJECT_DIR / "input10.txt",
+    "input.txt": PROJECT_DIR / "input.txt",
+    "my-doc.txt": PROJECT_DIR / "my-doc.txt",
+}
+```
+
+After changing a file, reload the app. If retrieval looks stale, clear the cache:
+
+```bash
+rm -rf .rag_cache/
+```
+
+**Tips for your own documents**
+
+- Use clear headings (numbered sections like `1.2 Overview` work well)
+- Plain `.txt` is supported
+- Very short text (< 1 paragraph) may not benefit much from RAG
+
+---
+
+## Project structure
+
+```
+simple RAG x2/
+├── input.txt          # Sample document 1
+├── input10.txt        # Sample document 2
+├── rag.py             # Chunking, hybrid search, generation, cache
+├── app.py             # Streamlit UI
+├── requirements.txt
+├── README.md
+├── .gitignore
+├── .rag_cache/        # Auto-created embedding cache (not in git)
+└── .venv/             # Your virtual environment (not in git)
+```
+
+---
+
+## How it works
+
+### Indexing (once per document)
+
+```python
+from rag import SimpleRAG
+
+rag = SimpleRAG("input10.txt")
+rag.load_and_index()
+```
+
+1. Read the `.txt` file
+2. Split into **numbered sections** when headings are detected
+3. **Embed** each chunk with `nomic-embed-text` via local Ollama (batched)
+4. Store vectors in RAM and in `.rag_cache/`
+
+### Querying (each question)
+
+```python
+answer, results = rag.query("What are the pre-conditions?", top_k=6)
+```
+
+1. Embed the question with `nomic-embed-text`
+2. **Hybrid search** — semantic similarity + keyword matching, fused with RRF
+3. **Boost** chunks matching section numbers in the question
+4. Send top `k` chunks to `gpt-oss:latest`
+5. Return the answer and retrieved chunks
+
+---
+
+## Changes (summary)
+
+| Change | Why |
+|--------|-----|
+| **`input10.txt`** + document selector | Multi-section sample document |
+| **Section-aware chunking** | Respects document structure instead of arbitrary character splits |
+| **Hybrid retrieval** | Semantic + keyword matching |
+| **Embedding cache** | Fast restarts |
+| **`gpt-oss:latest`** | Stronger answer generation |
+| **Score breakdown in UI** | Debug retrieval quality |
+
+---
+
+## Example questions
+
+### `input.txt`
+
+- *What is this topic about?*
+- *What are the pre-conditions?*
+- *What happens in step 5 of the service flow?*
+
+### `input10.txt`
+
+- *What is section 6.1 about?*
+- *What are the pre-conditions for section 6.3?*
+- *What is section 6.10 about?*
+
+If answers look wrong, check **Retrieved context** and try increasing context chunks.
+
+---
+
+## Customization
+
+Edit constants at the top of `rag.py`:
+
+```python
+LLM_MODEL = "gpt-oss:latest"
+EMBED_MODEL = "nomic-embed-text"
+DEFAULT_TOP_K = 6
+CHUNK_SIZE = 1200
+CHUNK_OVERLAP = 150
+```
+
+After changing models: `ollama pull <model-name>`. After changing chunk settings: `rm -rf .rag_cache/`.
+
+---
+
+## Troubleshooting
+
+### Missing Ollama models
+
+```bash
+ollama pull gpt-oss:latest
+ollama pull nomic-embed-text
+```
+
+### Connection refused
+
+Ensure Ollama is running: `ollama list`
+
+### Slow first index
+
+First embed of a document can take a minute. Later starts use `.rag_cache/`.
+
+### Wrong retrieval after editing a document
+
+```bash
+rm -rf .rag_cache/
+streamlit run app.py
+```
+
+---
+
+## What this project does NOT do
+
+| Not included | Why |
+|--------------|-----|
+| Vector database (Chroma, Pinecone) | NumPy + `.rag_cache/` is enough for one document at a time |
+| PDF / Word parsing | Plain `.txt` only |
+| Chat history | Each question is independent |
+| Cloud APIs | Everything runs locally via Ollama |
+| Cross-encoder reranking | Hybrid RRF + keyword boost only |
+
+---
+
+## Git setup
+
+The repo is ready to version with git. Tracked files: source code, `requirements.txt`, `README.md`, and sample `input.txt` / `input10.txt`. Ignored: `.venv/`, `.rag_cache/`, `__pycache__/`, `.env`, lock files, and large binary documents.
+
+```bash
+cd "/path/to/simple RAG x2"
+git init
+git add .
+git status   # review before committing
+git commit -m "Initial commit: simple RAG x2"
+```
+
+---
+
+## Quick reference
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+ollama pull gpt-oss:latest
+ollama pull nomic-embed-text
+streamlit run app.py
+```
+
+---
+
+## License
+
+Use and modify this project freely.

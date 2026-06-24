@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# RAG cache (regenerated on index)
+.rag_cache/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
+
+# LibreOffice / Word lock files
+.~lock.*
+~$*
+
+# Large optional assets (not needed for the sample RAG workflow)
+*.docx
+*.pdf
+
+# Streamlit
+.streamlit/secrets.toml
