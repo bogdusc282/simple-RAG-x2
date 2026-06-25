@@ -388,3 +388,74 @@ streamlit run app.py
 ## License
 
 Use and modify this project freely.
+
+---
+
+## Advanced: RRF in this project
+
+This project uses **Reciprocal Rank Fusion (RRF)** to combine two different retrieval signals:
+
+1. **Semantic ranking** from embedding cosine similarity
+2. **Keyword ranking** from exact/partial term matches (including section-like tokens such as `6.3.2`)
+
+Instead of trusting only one signal, RRF merges both ranked lists into one final ranking.
+
+### Why RRF helps
+
+- Semantic retrieval is strong for meaning, but can miss exact labels.
+- Keyword retrieval is strong for exact identifiers, but can miss paraphrases.
+- RRF is a simple, robust way to keep the strengths of both without heavy tuning.
+
+### RRF formula
+
+For each document/chunk `d`:
+
+```text
+score(d) = Σ ( w_i / (k + rank_i(d)) )
+```
+
+Where:
+
+- `rank_i(d)` = 1-based rank of chunk `d` in ranking `i`
+- `w_i` = weight for ranking `i`
+- `k` = damping constant (larger = less emphasis on top-most positions)
+
+### How it is implemented here
+
+In `rag.py`, `_retrieve()` does:
+
+1. Build semantic scores (`semantic`) and keyword scores (`keyword`)
+2. Sort each into ranked candidate lists (`sem_order`, `kw_order`)
+3. Fuse with RRF into `fused`
+4. Apply section-number boost if the question contains section-like tokens
+5. Return top `k` chunks by fused score
+
+Current constants:
+
+- `RRF_K = 60`
+- `SEMANTIC_WEIGHT = 0.5`
+- `KEYWORD_WEIGHT = 0.5`
+- `RETRIEVAL_CANDIDATES = 30`
+
+### Pseudocode (matching this repo)
+
+```python
+fused = zeros(num_chunks)
+for rank, idx in enumerate(sem_order):
+    fused[idx] += SEMANTIC_WEIGHT / (RRF_K + rank + 1)
+for rank, idx in enumerate(kw_order):
+    fused[idx] += KEYWORD_WEIGHT / (RRF_K + rank + 1)
+```
+
+Then the app reports per-hit:
+
+- fused score
+- semantic score
+- keyword score
+
+So you can inspect *why* each chunk was retrieved.
+
+### Further reading on RRF
+
+- Original RRF paper: Cormack, Clarke, and Buettcher, *Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods* (SIGIR 2009): [ACM Digital Library](https://dl.acm.org/doi/10.1145/1571941.1572114)
+- Practical hybrid search discussion (dense + sparse + fusion) in modern retrieval systems: [Pinecone — Hybrid Search](https://www.pinecone.io/learn/hybrid-search/)
