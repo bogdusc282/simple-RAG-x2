@@ -391,7 +391,9 @@ Use and modify this project freely.
 
 ---
 
-## Advanced: RRF in this project
+## Advanced
+
+### RRF in this project
 
 This project uses **Reciprocal Rank Fusion (RRF)** to combine two different retrieval signals:
 
@@ -400,13 +402,13 @@ This project uses **Reciprocal Rank Fusion (RRF)** to combine two different retr
 
 Instead of trusting only one signal, RRF merges both ranked lists into one final ranking.
 
-### Why RRF helps
+#### Why RRF helps
 
 - Semantic retrieval is strong for meaning, but can miss exact labels.
 - Keyword retrieval is strong for exact identifiers, but can miss paraphrases.
 - RRF is a simple, robust way to keep the strengths of both without heavy tuning.
 
-### RRF formula
+#### RRF formula
 
 For each document/chunk `d`:
 
@@ -420,7 +422,7 @@ Where:
 - `w_i` = weight for ranking `i`
 - `k` = damping constant (larger = less emphasis on top-most positions)
 
-### How it is implemented here
+#### How RRF is implemented here
 
 In `rag.py`, `_retrieve()` does:
 
@@ -437,7 +439,7 @@ Current constants:
 - `KEYWORD_WEIGHT = 0.5`
 - `RETRIEVAL_CANDIDATES = 30`
 
-### Pseudocode (matching this repo)
+#### Pseudocode (matching this repo)
 
 ```python
 fused = zeros(num_chunks)
@@ -455,7 +457,75 @@ Then the app reports per-hit:
 
 So you can inspect *why* each chunk was retrieved.
 
-### Further reading on RRF
+#### Further reading on RRF
 
 - Original RRF paper: Cormack, Clarke, and Buettcher, *Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods* (SIGIR 2009): [ACM Digital Library](https://dl.acm.org/doi/10.1145/1571941.1572114)
 - Practical hybrid search discussion (dense + sparse + fusion) in modern retrieval systems: [Pinecone — Hybrid Search](https://www.pinecone.io/learn/hybrid-search/)
+
+### Keyword scoring
+
+Keyword scoring is implemented in `_query_terms()` and `_keyword_score()` in `rag.py`. It is the second signal that RRF merges with semantic search.
+
+#### Step 1 — Extract terms from the question
+
+Three regex passes pull tokens from the query:
+
+| Pattern | Example matches |
+|---------|-----------------|
+| `\b\d+(?:\.\d+)+\b` | `6.3`, `6.3.2`, `6.37.6` |
+| `\b(PR\s+\d+...\d+)\b` | `PR 6.2.6-1` |
+| `[A-Za-z][A-Za-z0-9_-]{2,}` | `pre`, `conditions`, `connected` |
+
+Duplicates are removed (case-insensitive).
+
+#### Step 2 — Score each chunk
+
+For every chunk, the scorer asks simple **yes/no questions** for each query term — it does not count *how many times* a word appears (that is what “binary” means here: match or no match, not a learned model).
+
+Rules are **fixed in code** (not learned from data). That is what “hand-tuned” means: weights like 1.0, 4.0, and 5.0 were chosen directly in `rag.py`.
+
+For each term extracted from the question:
+
+- **Pick a weight** — plain words = 1.0, section numbers (e.g. `6.3.2`) = 4.0, requirement-style IDs (e.g. `PR 6.2.6-1`) = 5.0
+- **Text match** — if the term appears anywhere in the chunk body (case-insensitive substring), add that weight
+- **Section label match** — if the chunk’s stored section label (`section_id`, e.g. `6.3.2`) equals the term or starts with `term.`, add weight × 1.5
+- **Parent section match** — if the chunk’s parent section label (`use_case_id`, e.g. `6.3`) matches the term, add the weight again
+
+The final score is **normalized to 0–1**: `score / max_score`, where `max_score` is the sum of all term weights if every rule fired for every term.
+
+#### Step 3 — Fuse with semantic search
+
+Keyword scores are **not** used alone for the final ranking. Chunks are sorted by keyword score to produce `kw_order`, then merged with the semantic ranking through RRF. **Section boosting** (+0.2 / +0.1 / +0.05) is applied after RRF on the fused score when the query contains section-like numbers.
+
+### Keyword scoring vs BM25
+
+**What “this project’s keyword score” means:** a small set of **if/then rules** in Python. For each query term, the code checks whether it appears in the chunk text or matches the chunk’s section labels, adds fixed point values, and normalizes. There is no statistical model training step.
+
+| Aspect | This project's keyword score | BM25 |
+|--------|------------------------------|------|
+| **Approach** | Fixed rules in code: term present in text or section label → add points | Statistical formula from information retrieval research |
+| **Term frequency** | Ignored — one match counts the same whether the word appears once or ten times | Repeated terms help, but with diminishing returns |
+| **Document length** | Ignored — a long chunk is not penalized | Longer chunks are normalized so length does not dominate |
+| **Rare vs common words** | Ignored — `the` and `6.3.2` use the same rules (except different fixed weights by term type) | Rare words across the corpus score higher than common ones |
+| **Tokenization** | Regex on the question; substring search in chunk text | Usually proper word tokens; optional stemming |
+| **Section structure** | Uses chunk labels (`section_id`, `use_case_id`) for extra points | Treats the chunk as flat text only |
+| **Score range** | 0–1 per query (normalized) | Unbounded positive scores |
+| **Index** | Scans all chunks on each query | Often uses a pre-built inverted index |
+
+**In plain terms:**
+
+- **This implementation** checks “is this term or section number in this chunk?” and adds predetermined points. Good for exact labels like `6.3.2` or `PR 6.2.6-1`, cheap to run, no search index to maintain.
+- **BM25** scores how well a chunk matches a query using word frequency, document length, and how rare each word is in the whole collection. Stronger for free-form questions when you have many documents and no section labels.
+
+**Why BM25 is not used here:** with ~130 chunks and numbered section headings, the custom scorer is enough and keeps dependencies minimal. BM25 would help more with thousands of chunks, noisier text, or mostly prose queries without section numbers.
+
+**Which signal usually wins:**
+
+| Query type | Dominant signal |
+|------------|-----------------|
+| *“section 6.3.2 pre-conditions”* | Keyword (text + section labels) |
+| *“how does edge resource sharing work?”* | Semantic (embeddings) |
+| *“PR 6.9.6-2 interoperability”* | Keyword for the ID, semantic for “interoperability” — RRF combines both |
+
+Neither pure embeddings nor this keyword score covers every query type alone; that is why hybrid retrieval is used.
+
